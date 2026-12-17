@@ -1,0 +1,52 @@
+{
+  "version": "1.0.0",
+  "description": "Synthetic regression cases for BankAssist classification and policy retrieval.",
+  "cases": [
+    {
+      "id": "failed-01",
+      "message": "My account was debited for a NEFT transfer, but the beneficiary has not received the money.",
+      "expectedCategory": "FAILED_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-FT-001"
+    },
+    {
+      "id": "failed-02",
+      "message": "The payment failed after money was deducted from my account. How do I get it resolved?",
+      "expectedCategory": "FAILED_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-FT-001"
+    },
+    {
+      "id": "duplicate-01",
+      "message": "I was charged twice for the same purchase. Please investigate the duplicate debit.",
+      "expectedCategory": "DUPLICATE_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-DT-001"
+    },
+    {
+      "id": "duplicate-02",
+      "message": "The same transfer appears twice in my statement and both amounts were debited.",
+      "expectedCategory": "DUPLICATE_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-DT-001"
+    },
+    {
+      "id": "unrecognized-01",
+      "message": "There is a debit card transaction on my account that I do not recognize.",
+      "expectedCategory": "UNRECOGNIZED_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-UT-001"
+    },
+    {
+      "id": "unrecognized-02",
+      "message": "I did not make this transaction. I want to report an unauthorized debit.",
+      "expectedCategory": "UNRECOGNIZED_TRANSACTION",
+      "expectedPolicyDocumentId": "BANK-UT-001"
+    },
+    {
+      "id": "general-01",
+      "message": "How can I update the mobile number registered on my bank account?",
+      "expectedCategory": "GENERAL_BANKING"
+    },
+    {
+      "id": "general-02",
+      "message": "What documents do I need to open a savings account?",
+      "expectedCategory": "GENERAL_BANKING"
+    }
+  ]
+}

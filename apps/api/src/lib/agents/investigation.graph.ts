@@ -4,6 +4,7 @@ import {
   START,
   END,
 } from "@langchain/langgraph";
+import { randomUUID } from "node:crypto";
 import { classifyBankingQuery } from "@/lib/ai/classifier";
 import { prisma } from "@/lib/db/prisma";
 import { searchPolicies } from "@/lib/rag/search-policy";
@@ -20,12 +21,19 @@ import {
 
 // 1. Define the investigation state
 const InvestigationState = Annotation.Root({
+  runId: Annotation<string>(),
   customerId: Annotation<string>(),
   message: Annotation<string>(),
   transactionReference: Annotation<string | undefined>(),
   transactionReferences: Annotation<string[] | undefined>(),
 
   classification: Annotation<Record<string, unknown> | undefined>(),
+  delegatedTasks: Annotation<string[]>({
+    value: (_current, update) => update,
+    default: () => [],
+  }),
+  transactionAgentOutcome: Annotation<Record<string, unknown> | undefined>(),
+  policyAgentOutcome: Annotation<Record<string, unknown> | undefined>(),
 
   transactions: Annotation<Record<string, unknown>[]>({
     value: (current, update) => update,
@@ -55,13 +63,41 @@ const InvestigationState = Annotation.Root({
   structuredResult: Annotation<InvestigationResult | undefined>(),
 });
 
+type InvestigationNode = (
+  state: typeof InvestigationState.State
+) => Promise<object>;
+
+function traceNode<T extends InvestigationNode>(name: string, node: T): T {
+  return (async (state: typeof InvestigationState.State) => {
+    const startedAt = Date.now();
+    try {
+      const update = await node(state);
+      console.info(JSON.stringify({
+        event: "investigation.node.completed",
+        runId: state.runId,
+        node: name,
+        durationMs: Date.now() - startedAt,
+        outputKeys: Object.keys(update),
+      }));
+      return update;
+    } catch (error) {
+      console.error(JSON.stringify({
+        event: "investigation.node.failed",
+        runId: state.runId,
+        node: name,
+        durationMs: Date.now() - startedAt,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      }));
+      throw error;
+    }
+  }) as T;
+}
+
 // 2. Define the first node
 async function classifyComplaint(
   state: typeof InvestigationState.State
 ) {
   const classification = await classifyBankingQuery(state.message);
-
-  console.log("Gemini classification:", classification);
 
   return {
     classification,
@@ -72,10 +108,6 @@ async function classifyComplaint(
 async function retrieveTransactions(
   state: typeof InvestigationState.State
 ) {
-  console.log("Retrieving transactions for:", state.customerId);
-
-
-
   // Support investigation: retrieve only transactions
   // explicitly linked to the submitted dispute.
   if (state.transactionReferences?.length) {
@@ -300,14 +332,78 @@ async function detectDuplicates(
 }
 
 
-function routeAfterClassification(
+async function superviseInvestigation(
   state: typeof InvestigationState.State
 ) {
-  if (state.classification?.requiresInvestigation) {
-    return "retrieveTransactions";
+  const requiresInvestigation = Boolean(
+    state.classification?.requiresInvestigation
+  );
+  const delegatedTasks = requiresInvestigation
+    ? ["transaction_evidence", "policy_research"]
+    : ["policy_research"];
+
+  console.info(JSON.stringify({
+    event: "investigation.supervisor.delegated",
+    runId: state.runId,
+    tasks: delegatedTasks,
+  }));
+
+  return { delegatedTasks };
+}
+
+async function transactionEvidenceAgent(
+  state: typeof InvestigationState.State
+) {
+  if (!state.classification?.requiresInvestigation) {
+    return {
+      transactions: [],
+      transactionAgentOutcome: {
+        status: "skipped",
+        reason: "no_transaction_investigation_required",
+      },
+    };
   }
 
-  return "retrieveRelevantPolicies";
+  const transactionUpdate = await retrieveTransactions(state);
+  const evidenceState = { ...state, ...transactionUpdate };
+  let analysisUpdate: object;
+
+  switch (state.classification?.category) {
+    case "DUPLICATE_TRANSACTION":
+      analysisUpdate = await detectDuplicates(evidenceState);
+      break;
+    case "FAILED_TRANSACTION":
+      analysisUpdate = await analyzeFailedTransaction(evidenceState);
+      break;
+    case "UNRECOGNIZED_TRANSACTION":
+      analysisUpdate = await analyzeUnrecognizedTransaction(evidenceState);
+      break;
+    default:
+      analysisUpdate = {};
+  }
+
+  return {
+    ...transactionUpdate,
+    ...analysisUpdate,
+    transactionAgentOutcome: {
+      status: "completed",
+      category: state.classification?.category,
+      transactionCount: transactionUpdate.transactions.length,
+    },
+  };
+}
+
+async function policyResearchAgent(
+  state: typeof InvestigationState.State
+) {
+  const result = await retrieveRelevantPolicies(state);
+  return {
+    ...result,
+    policyAgentOutcome: {
+      status: "completed",
+      policyCount: result.policyResults.length,
+    },
+  };
 }
 
 
@@ -749,88 +845,112 @@ async function generatePolicyGroundedResponse(
   };
 }
 
-function routeAfterTransactionRetrieval(
-  state: typeof InvestigationState.State
-) {
-  switch (state.classification?.category) {
-    case "DUPLICATE_TRANSACTION":
-      return "detectDuplicates";
-
-    case "FAILED_TRANSACTION":
-      return "analyzeFailedTransaction";
-
-    case "UNRECOGNIZED_TRANSACTION":
-      return "analyzeUnrecognizedTransaction";
-
-    default:
-      return END;
-  }
-}
-
 // 3. Define a simple graph
 // 3. Define and connect the investigation graph
 const graph = new StateGraph(InvestigationState)
 
   // Register all nodes first
-  .addNode("classifyComplaint", classifyComplaint)
-  .addNode("retrieveTransactions", retrieveTransactions)
-  .addNode("detectDuplicates", detectDuplicates)
-  .addNode("analyzeFailedTransaction", analyzeFailedTransaction)
-  .addNode(
-    "analyzeUnrecognizedTransaction",
-    analyzeUnrecognizedTransaction
-  )
-  .addNode("retrieveRelevantPolicies", retrieveRelevantPolicies)
+  .addNode("classifyComplaint", traceNode("classifyComplaint", classifyComplaint))
+  .addNode("supervisor", traceNode("supervisor", superviseInvestigation))
+  .addNode("transactionEvidenceAgent", traceNode("transactionEvidenceAgent", transactionEvidenceAgent))
+  .addNode("policyResearchAgent", traceNode("policyResearchAgent", policyResearchAgent))
   .addNode(
     "generatePolicyGroundedResponse",
-    generatePolicyGroundedResponse
+    traceNode("generatePolicyGroundedResponse", generatePolicyGroundedResponse)
   )
 
   // Starting point
   .addEdge(START, "classifyComplaint")
 
-  // Route based on classification
-  .addConditionalEdges(
-    "classifyComplaint",
-    routeAfterClassification,
-    {
-      retrieveTransactions: "retrieveTransactions",
-      retrieveRelevantPolicies: "retrieveRelevantPolicies",
-    }
-  )
-
-  // Route based on investigation category
-  .addConditionalEdges(
-    "retrieveTransactions",
-    routeAfterTransactionRetrieval,
-    {
-      detectDuplicates: "detectDuplicates",
-      analyzeFailedTransaction: "analyzeFailedTransaction",
-      analyzeUnrecognizedTransaction:
-        "analyzeUnrecognizedTransaction",
-      [END]: END,
-    }
-  )
-
-  // All investigation branches continue to policy retrieval
-  .addEdge("detectDuplicates", "retrieveRelevantPolicies")
+  // The supervisor fans out independent specialists in parallel.
+  .addEdge("classifyComplaint", "supervisor")
+  .addEdge("supervisor", "transactionEvidenceAgent")
+  .addEdge("supervisor", "policyResearchAgent")
   .addEdge(
-    "analyzeFailedTransaction",
-    "retrieveRelevantPolicies"
-  )
-  .addEdge(
-    "analyzeUnrecognizedTransaction",
-    "retrieveRelevantPolicies"
-  )
-
-  // RAG pipeline
-  .addEdge(
-    "retrieveRelevantPolicies",
+    ["transactionEvidenceAgent", "policyResearchAgent"],
     "generatePolicyGroundedResponse"
   )
-  .addEdge("generatePolicyGroundedResponse", END)
+
+  // Synthesize only after both delegated tasks have completed.
+  .addEdge(
+    "generatePolicyGroundedResponse",
+    END
+  )
 
   .compile();
 
-// 4. Export graph
-export { graph };
+type InvestigationInput = {
+  customerId: string;
+  message: string;
+  transactionReference?: string;
+  transactionReferences?: string[];
+};
+
+async function persistInvestigationRun(data: {
+  runId: string;
+  outcome: "COMPLETED" | "FAILED";
+  category?: string;
+  investigationStatus?: string;
+  policyCount?: number;
+  grounded?: boolean;
+  durationMs: number;
+  errorType?: string;
+}) {
+  try {
+    await prisma.investigationRun.create({ data });
+  } catch (error) {
+    // Telemetry persistence must not change the customer-facing result.
+    console.error(JSON.stringify({
+      event: "investigation.metrics_persistence.failed",
+      runId: data.runId,
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    }));
+  }
+}
+
+export async function runInvestigation(input: InvestigationInput) {
+  const runId = randomUUID();
+  const startedAt = Date.now();
+  console.info(JSON.stringify({ event: "investigation.run.started", runId }));
+  try {
+    const result = await graph.invoke({ ...input, runId });
+    console.info(JSON.stringify({
+      event: "investigation.run.completed",
+      runId,
+      durationMs: Date.now() - startedAt,
+      category: result.classification?.category,
+      grounded: result.policyAnswer?.grounded,
+    }));
+    await persistInvestigationRun({
+      runId,
+      outcome: "COMPLETED",
+      category: typeof result.classification?.category === "string"
+        ? result.classification.category
+        : undefined,
+      investigationStatus: typeof result.structuredResult?.investigationStatus === "string"
+        ? result.structuredResult.investigationStatus
+        : undefined,
+      policyCount: result.policyResults.length,
+      grounded: typeof result.policyAnswer?.grounded === "boolean"
+        ? result.policyAnswer.grounded
+        : undefined,
+      durationMs: Date.now() - startedAt,
+    });
+    return result;
+  } catch (error) {
+    const durationMs = Date.now() - startedAt;
+    console.error(JSON.stringify({
+      event: "investigation.run.failed",
+      runId,
+      durationMs,
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    }));
+    await persistInvestigationRun({
+      runId,
+      outcome: "FAILED",
+      durationMs,
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    });
+    throw error;
+  }
+}

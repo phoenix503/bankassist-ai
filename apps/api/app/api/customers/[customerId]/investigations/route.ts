@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { prisma } from "@/lib/db/prisma";
-import { graph } from "@/lib/agents/investigation.graph";
+import { runInvestigation } from "@/lib/agents/investigation.graph";
 import {
   investigationResultSchema,
 } from "@/lib/ai/investigation.schema";
@@ -84,7 +84,7 @@ export async function POST(
       message.match(/\bTXN[A-Z0-9]+\b/i)?.[0];
 
     // 5. Invoke LangGraph workflow
-    const graphResult = await graph.invoke({
+    const graphResult = await runInvestigation({
       customerId,
       message,
       transactionReference: reference,

@@ -151,6 +151,23 @@ model DisputeInvestigation {
   @@index([disputeId, createdAt])
 }
 
+model InvestigationRun {
+  id                 String   @id @default(uuid())
+  runId              String   @unique
+  outcome            String
+  category           String?
+  investigationStatus String?
+  policyCount        Int      @default(0)
+  grounded           Boolean?
+  durationMs         Int
+  errorType          String?
+  createdAt          DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([category, createdAt])
+  @@map("investigation_runs")
+}
+
 
 model DisputeAuditLog {
   id String @id @default(uuid())

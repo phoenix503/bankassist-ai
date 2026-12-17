@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
-import { graph } from "@/lib/agents/investigation.graph";
+import { runInvestigation } from "@/lib/agents/investigation.graph";
 import { investigationResultSchema } from "@/lib/ai/investigation.schema";
 
 type RouteContext = {
@@ -97,7 +97,7 @@ export async function POST(
       next action for the support agent.
     `.trim();
 
-    const graphResult = await graph.invoke({
+    const graphResult = await runInvestigation({
       customerId: dispute.customerId,
       message,
       transactionReferences,
@@ -162,6 +162,7 @@ export async function POST(
       data: {
         disputeId: dispute.id,
         disputeReference: dispute.disputeReference,
+        runId: graphResult.runId,
         reportId: savedInvestigation.id,
         createdAt: savedInvestigation.createdAt,
         investigation: validation.data,
