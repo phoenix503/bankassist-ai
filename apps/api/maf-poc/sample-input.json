@@ -1,0 +1,5 @@
+{
+  "message": "Synthetic case: a customer says an electronic transfer was debited but the beneficiary has not received it.",
+  "transactionEvidence": "Synthetic ledger evidence: TXN-POC-1001, INR 1,200, status PENDING. No settlement confirmation is available.",
+  "policyContext": "Synthetic policy excerpt BANK-FT-001: check final settlement status and applicable reversal timelines; do not promise a refund without confirmation."
+}
